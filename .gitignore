@@ -1,0 +1,20 @@
+# La transmission ne se commite pas : elle se telecharge.
+*.csv
+data/
+
+# Poids de modeles et caches
+*.pt
+*.pth
+*.bin
+*.safetensors
+.cache/
+checkpoints/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# Local
+.vscode/
