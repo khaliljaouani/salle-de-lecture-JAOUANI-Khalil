@@ -522,7 +522,51 @@ regardent vraiment autre chose.
 
 ## Acte 4 — Emprunter un cerveau terrien
 
+**Le modèle emprunté pour tout l'acte : `distilgpt2`** (82M paramètres, HuggingFace,
+récupérable librement). Choisi décodeur plutôt qu'encodeur *parce que* les
+phases 15 et 17 ont besoin de générer du texte, et que le sujet demande de
+réutiliser le même modèle emprunté d'une phase à l'autre — un encodeur
+(BERT-like) aurait été inutilisable dès la phase 15. Sur la tâche de
+classification, il gagne une tête linéaire (`AutoModelForSequenceClassification`,
+25 classes) posée sur la dernière position du texte.
+
+**Décision de budget, écrite ici** : les trois régimes de la phase 14 sont
+mesurés sur un **sous-échantillon commun** de 3 000 relevés d'apprentissage /
+600 validation / 800 test (au lieu des 51 301 / 10 993 / 10 994 complets) —
+un GPT2, même "small", coûte ~15 à 40× plus cher par exemple que notre
+propre réseau de l'acte 2 en temps CPU ; le jeu complet aurait pris des
+heures pour les trois régimes. Les trois régimes utilisent exactement le
+même sous-échantillon, donc restent comparables entre eux.
+
 ### Phase 14 — Le cerveau emprunté, et sa facture
+
+**Ligne de référence** : notre propre réseau (acte 2, phase 7, LayerNorm),
+réentraîné sur ce même sous-échantillon filtré (vocabulaire des formes
+interdit comme en phase 8) : **29,50 %**.
+
+| Régime | Score | Paramètres modifiés | Temps d'entraînement | Poids sauvegardés |
+|---|---:|---:|---:|---:|
+| Référence (notre réseau) | 29,50 % | — | — | — |
+| 1 — tête seule (backbone gelé) | 24,12 % | 19 200 (0,023 %) | 327 s | 0,07 Mo |
+| 2 — deux dernières couches + tête | 25,37 % | 14 194 944 (17,3 %) | 409 s | 54,16 Mo |
+| 3 — LoRA (r=8, `c_attn`) | **29,25 %** | 166 656 (0,203 %) | 523 s | **0,64 Mo** |
+
+**Ce que ça donne** : aucun des trois régimes ne bat notre petit réseau
+dédié sur ce sous-échantillon — un modèle général, gelé ou presque, ne
+compense pas l'absence de données spécifiques à la tâche. LoRA s'en
+approche le plus (29,25 %, à 0,25 point de la référence) alors qu'il ne
+touche que **166 656 paramètres sur 82 millions** — 800× moins que le
+régime 2, pour un score quasi identique.
+
+**Ce que ça coûte** : le régime 2 sauvegarde 54,16 Mo (les deux couches
+entières) contre **0,64 Mo pour LoRA** — un facteur **85×** — pour 4 points
+de score en moins que le régime 2 lui-même, et un score supérieur au
+régime 2. Le régime 1 est le moins cher à entraîner mais aussi le moins
+bon : geler tout le backbone ne laisse rien à la tête pour rattraper.
+
+> ✍️ **À écrire** : trancher en une phrase — lequel le Bureau peut se
+> payer, et pourquoi (piste : LoRA — le seul qui rivalise avec notre
+> réseau dédié tout en restant bon marché à stocker et à réentraîner).
 
 ### Phase 15 — Le Conseil pose des questions, vous citez vos sources
 
