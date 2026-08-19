@@ -362,10 +362,13 @@ def phase5(r):
     X_te, y_te = r["X_te"], r["y_te"]
     vocab, classes = r["vocab"], r["classes"]
     cible = r["acc_notre"]
+    threads_defaut = torch.get_num_threads()
     print(f"Score à réatteindre (phase 3) : {100 * cible:.2f} % en "
-          f"{r['temps_phase3']:.1f} s")
+          f"{r['temps_phase3']:.1f} s  (machine à {threads_defaut} fils "
+          f"PyTorch par défaut, {os.cpu_count()} cœurs logiques disponibles)")
 
-    def essai(nom, batch_size, lr, epochs=EPOCHS_PHASE3):
+    def essai(nom, batch_size, lr, threads=threads_defaut, epochs=EPOCHS_PHASE3):
+        torch.set_num_threads(threads)
         torch.manual_seed(SEED)
         m = DetecteurFormes(len(vocab), len(classes), **r["config"])
         debut = time.time()
@@ -374,6 +377,7 @@ def phase5(r):
             lr=lr, weight_decay=WD_PHASE3, verbose=False)
         temps_total = time.time() - debut
         acc, _ = entrainement.evaluer(m, X_te, y_te)
+        torch.set_num_threads(threads_defaut)
         print(f"   [{nom:<32}] {100 * acc:.2f} % en {temps_total:6.1f} s "
               f"({temps_total / r['temps_phase3']:.2f}x le temps de la phase 3)")
         return acc, temps_total, temps_ep, pertes_val
@@ -381,30 +385,37 @@ def phase5(r):
     # Reference (identique a la phase 3, rejouee ici pour un chronometre comparable)
     acc0, t0, temps_ep0, val0 = essai("référence (phase 3)", 128, LR_PHASE3)
 
-    # Reglage 1, seul : lot plus grand (moins de passages Python, meme calcul)
-    acc1, t1, temps_ep1, val1 = essai("lot 128 -> 1024", 1024, LR_PHASE3)
+    # Reglage 1, seul : tous les coeurs logiques plutot que la valeur par
+    # defaut de PyTorch -- rien d'autre ne change, le calcul est identique,
+    # seul son parallelisme change. Le score doit rester le meme aux
+    # arrondis flottants pres.
+    acc1, t1, temps_ep1, val1 = essai(
+        f"{os.cpu_count()} fils (au lieu de {threads_defaut})", 128, LR_PHASE3,
+        threads=os.cpu_count())
 
-    # Reglage 2, seul, AU-DESSUS du reglage 1 : compenser le lot par le taux
-    # d'apprentissage (regle de mise a l'echelle lineaire), pour converger dans
-    # le meme nombre d'epoques malgre les pas moins nombreux.
-    acc2, t2, temps_ep2, val2 = essai("lot 1024 + taux x8", 1024, LR_PHASE3 * 8)
+    # Reglage 2, seul, AU-DESSUS du reglage 1 : lot plus grand (moins de
+    # passages Python par epoque), taux compense pour converger pareil.
+    acc2, t2, temps_ep2, val2 = essai(
+        "+ lot 128 -> 256, taux x2", 256, LR_PHASE3 * 2, threads=os.cpu_count())
 
     print(f"\nGain du réglage 1 seul : {100 * (acc1 - acc0):+.2f} pt de score, "
           f"{t0 / t1:.2f}x plus rapide.")
     print(f"Gain du réglage 2 (cumulé sur le 1) : {100 * (acc2 - acc0):+.2f} pt "
           f"de score, {t0 / t2:.2f}x plus rapide.")
 
-    meilleur_temps, meilleur_nom = min(
-        [(t1, "lot 1024"), (t2, "lot 1024 + taux x8")], key=lambda x: x[0])
+    candidats = [(t1, acc1, "plus de fils"), (t2, acc2, "plus de fils + lot 256")]
+    valables = [c for c in candidats if c[1] >= cible - 0.005]
+    meilleur_temps, meilleur_acc, meilleur_nom = (
+        min(valables, key=lambda c: c[0]) if valables else min(candidats, key=lambda c: c[0]))
     facteur = t0 / meilleur_temps
-    print(f"\nMeilleur essai : {meilleur_nom}, facteur {facteur:.2f}x, score "
-          f"{'conservé' if max(acc1, acc2) >= cible else 'DÉGRADÉ'} par rapport "
-          f"à la phase 3.")
+    print(f"\nMeilleur essai qui tient le score : {meilleur_nom}, facteur "
+          f"{facteur:.2f}x, score {'conservé' if valables else 'DÉGRADÉ (aucun essai ne tient la barre)'}.")
 
     os.makedirs(FIGURES, exist_ok=True)
     fig, ax = plt.subplots(figsize=(7.5, 4.5))
-    ax.plot(temps_ep0, val0, label=f"référence (lot 128, {t0:.0f} s)", marker="o")
-    ax.plot(temps_ep2, val2, label=f"lot 1024 + taux x8 ({t2:.0f} s)", marker="o")
+    ax.plot(temps_ep0, val0, label=f"référence ({threads_defaut} fils, lot 128, {t0:.0f} s)", marker="o")
+    ax.plot(temps_ep1, val1, label=f"{os.cpu_count()} fils, lot 128 ({t1:.0f} s)", marker="o")
+    ax.plot(temps_ep2, val2, label=f"{os.cpu_count()} fils, lot 256 ({t2:.0f} s)", marker="o")
     ax.set_xlabel("temps écoulé (s)")
     ax.set_ylabel("perte de validation")
     ax.set_title("Phase 5 : même score, moins de temps machine")
@@ -415,7 +426,7 @@ def phase5(r):
     print(f"Figure écrite : {FIGURES}/phase5_temps.png")
 
     return {"acc0": acc0, "t0": t0, "acc1": acc1, "t1": t1, "acc2": acc2, "t2": t2,
-            "facteur": facteur}
+            "facteur": facteur, "cible": cible}
 
 
 def phase6(r):
@@ -521,8 +532,10 @@ def phase7(r):
     torch.manual_seed(SEED)
     m_batch = DetecteurFormes(len(vocab), len(classes), **CONFIG_PHASE6)
     print("\n--- Montage inchangé (BatchNorm), lot de 4 ---")
+    EPOCHS_LOT4 = 2   # lot de 4 = ~13x plus de passages Python par epoque
+                       # que le lot 128 ; budget reduit en consequence.
     tr_b4, val_b4, temps_b4 = entrainement.entrainer(
-        m_batch, X_tr, y_tr, X_val, y_val, epochs=EPOCHS_PHASE3, batch_size=4,
+        m_batch, X_tr, y_tr, X_val, y_val, epochs=EPOCHS_LOT4, batch_size=4,
         lr=LR_PHASE3, weight_decay=WD_PHASE3, verbose=True)
     acc_batch4, _ = entrainement.evaluer(m_batch, X_te, y_te)
     print(f"Score à lot 4 (BatchNorm) : {100 * acc_batch4:.2f} %")
@@ -562,7 +575,7 @@ def phase7(r):
     m_layer = DetecteurFormes(len(vocab), len(classes), **config_layer)
     print("\n--- Montage corrigé (LayerNorm), lot de 4 ---")
     tr_l4, val_l4, temps_l4 = entrainement.entrainer(
-        m_layer, X_tr, y_tr, X_val, y_val, epochs=EPOCHS_PHASE3, batch_size=4,
+        m_layer, X_tr, y_tr, X_val, y_val, epochs=EPOCHS_LOT4, batch_size=4,
         lr=LR_PHASE3, weight_decay=WD_PHASE3, verbose=True)
     acc_layer4, _ = entrainement.evaluer(m_layer, X_te, y_te)
     print(f"Score à lot 4 (LayerNorm) : {100 * acc_layer4:.2f} %")
@@ -775,6 +788,7 @@ if __name__ == "__main__":
     r = phase3(df)
     r4 = phase4(r)
     r5 = phase5(r)
+    torch.set_num_threads(os.cpu_count())   # confirme utile en phase 5 ; on le garde pour la suite
     r6 = phase6(r)
     r.update(r6)
     r7 = phase7(r)

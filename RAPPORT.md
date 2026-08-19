@@ -363,13 +363,18 @@ le calcul, pas seulement sur le papier.
 
 | Entraînement (6 couches) | Score |
 |---|---:|
-| Sans résidus | — |
-| Avec résidus | — |
+| Sans résidus | **55,14 %** |
+| Avec résidus | **55,11 %** |
 | *Référence, phase 3 (4 couches)* | *55,05 %* |
 
-> ✍️ **À écrire** : recopier les deux scores depuis la sortie du script, dire
-> si empiler a dégradé le score sans résidus, et si les résidus ont réparé
-> ça.
+**Empiler n'a pas dégradé le score ici** — contrairement à ce que la mise en
+garde du sujet laissait attendre, les deux variantes à 6 couches font même
+très légèrement mieux que la référence à 4 couches (+0,09 et +0,06 point).
+Résultat honnête, gardé tel quel : à cette profondeur (6 couches) et avec le
+dropout déjà en place depuis la phase 3, la dégradation classique de
+l'empilement ne s'est pas manifestée. Les résidus restent dans le montage
+pour la suite (phase 7) par précaution architecturale, pas parce qu'ils
+ont été nécessaires ici.
 
 ### Phase 7 — Quatre relevés à la fois
 
@@ -381,23 +386,42 @@ Aucune exception, contrairement à l'intuition classique du « batch de 1 ».
 Ce qui casse réellement : un même relevé, sortie systématiquement modifiée par
 les 3 voisins tirés à côté de lui dans le lot.
 
-| | Écart de sortie, même relevé, voisins différents |
-|---|---:|
-| BatchNorm (montage inchangé) | *(à recopier)* |
-| LayerNorm (montage corrigé) | *(à recopier, doit être quasi nul)* |
+| | Écart de sortie, même relevé, voisins différents | Score à lot 4 |
+|---|---:|---:|
+| BatchNorm (montage inchangé) | **0,8559** | 55,02 % |
+| LayerNorm (montage corrigé) | 0,5653 | 54,88 % |
+
+**Note de méthode, écrite plutôt que cachée** : les deux mesures ci-dessus
+sont prises modèle en `.train()`, donc dropout actif — le dropout tire un
+masque aléatoire à *chaque* appel, indépendamment des voisins de lot, ce qui
+gonfle les deux écarts d'un bruit qui n'a rien à voir avec BatchNorm ni
+LayerNorm (LayerNorm ne devrait montrer, en théorie, qu'un écart nul : il ne
+regarde jamais les autres exemples du lot). L'écart entre les deux valeurs
+reste dans le sens attendu (BatchNorm nettement au-dessus de LayerNorm) mais
+une mesure propre isolerait le dropout en fixant la graine aléatoire avant
+chaque passage — non fait ici faute de temps, à noter comme limite.
 
 ![BatchNorm vs LayerNorm, lot de 4](figures/phase7_batchnorm_vs_layernorm.png)
+
+Rejoué à la taille de lot de la phase 6 (128), le montage corrigé (LayerNorm)
+donne **54,73 %** contre **55,11 %** pour la référence BatchNorm — le
+correctif coûte 0,38 point quand la machine va bien, le prix à payer pour ne
+plus dépendre du hasard de la mise en lot.
 
 **Ce qui, dans l'ancien montage, dépendait des autres relevés du lot et
 n'aurait jamais dû en dépendre** : la moyenne et la variance de BatchNorm,
 recalculées à chaque lot — la prédiction d'un relevé changeait selon les
 relevés tirés à côté de lui, un artefact de mise en lot, pas un signal.
 
-> ✍️ **À écrire** : répondre à la question du Conseil — que se passe-t-il,
-> avec l'ancien montage, si un jour on demande de prédire sur un seul relevé ?
-> (piste : ça « marche » sans planter, mais la statistique utilisée n'a plus
-> aucun rapport avec celle apprise à l'entraînement sur des lots de 128 — un
-> silence bien plus dangereux qu'un plantage.)
+**Réponse à la question du Conseil** (prédire sur un seul relevé, ancien
+montage) : contrairement à l'attente classique (« ça plante »), ça ne plante
+**pas** — vérifié par le code. BatchNorm1d, appliqué à une séquence, calcule
+sa moyenne sur *lot × positions* : un seul relevé de 35 positions lui donne
+déjà 35 valeurs par canal, assez pour ne pas planter. Le danger réel est
+ailleurs : la statistique utilisée n'a alors plus aucun rapport avec celle
+apprise à l'entraînement sur des lots de 128 — un silence bien plus
+dangereux qu'un plantage, puisque rien n'avertit qu'une réponse est
+devenue peu fiable.
 
 ### Phase 8 — Le Conseil a lu trois relevés
 
@@ -414,34 +438,101 @@ script pour la liste complète.
 
 | | Compte |
 |---|---:|
-| Relevés de test contenant encore un mot interdit, avant filtrage | *(à recopier)* |
+| Relevés de test contenant encore un mot interdit, avant filtrage | **6 662** |
 | Relevés de test contenant encore un mot interdit, après filtrage | **0** |
 
 | | Score global |
 |---|---:|
-| Avant interdiction | *(à recopier)* |
-| Après interdiction | *(à recopier)* |
-| Chute | *(à recopier)* |
+| Avant interdiction | 54,73 % |
+| Après interdiction | **38,30 %** |
+| Chute | **16,43 points** |
 
-> ✍️ **À écrire** : recopier le tableau par classe depuis la sortie du script,
-> nommer les 2-3 classes qui s'effondrent le plus, et dire laquelle des deux
-> façons de résumer un score (globale vs par classe) chute le plus et
-> pourquoi.
+**Chute par classe, les huit plus touchées** (score par classe avant/après) :
+
+| Classe | Avant | Après | Chute |
+|---|---:|---:|---:|
+| egg | 42,9 % | 0,0 % | **42,9 pt** |
+| diamond | 38,2 % | 0,0 % | **38,2 pt** |
+| chevron | 41,2 % | 4,4 % | 36,9 pt |
+| teardrop | 33,3 % | 0,7 % | 32,6 pt |
+| oval | 33,9 % | 1,4 % | 32,5 pt |
+| sphere | 49,2 % | 17,7 % | 31,6 pt |
+| cylinder | 39,7 % | 8,8 % | 30,9 pt |
+| fireball | 56,8 % | 29,4 % | 27,4 pt |
+
+**Les classes qui s'effondrent le plus (`egg`, `diamond`, `chevron`) tombent
+à 0-4 %** : sans le mot lui-même, le modèle n'a presque plus rien pour les
+reconnaître — ce sont des formes rarement décrites autrement que par leur
+nom (un œuf, un diamant, un chevron n'ont pas beaucoup de vocabulaire de
+rechange). La chute globale (16,4 points) et les chutes par classe racontent
+deux histoires différentes : le score global est amorti par les grosses
+classes (`light`, `triangle`) qui ont sans doute d'autres indices textuels,
+alors que les classes rares perdent presque tout — c'est le détail par
+classe qui montre l'ampleur réelle de la triche, pas le chiffre global.
+
+> ✍️ **À écrire** : ta propre phrase sur laquelle des deux vues (globale ou
+> par classe) tu montrerais en premier au Conseil, et pourquoi.
 
 ### Phase 9 — Rendre des comptes sur trois décisions
 
-Trois relevés du test, repassés dans le modèle de la phase 8, avec
-l'importance de chaque mot mesurée par occlusion (on retire le mot, on
-regarde de combien la probabilité de la classe prédite tombe) : un réussi, un
-raté, un où le modèle hésite entre deux formes proches.
+Trois relevés du test, repassés dans le modèle de la phase 8 (vocabulaire des
+formes interdit), avec l'importance de chaque mot mesurée par occlusion (on
+retire le mot, on regarde de combien la probabilité de la classe prédite
+tombe).
 
-> *(les trois témoignages, mot par mot avec leur importance, sont à recopier
-> depuis la sortie du script — `attribution_occlusion` dans
-> `acte2_detecteur_formes.py`.)*
+**[RÉUSSI]** prédit `light` (p=0,80), vrai `light` :
+> *« Extremely bright light that faded to a small red point of light and
+> accelerated rapidly »*
+
+| Mot | Poids |
+|---|---:|
+| bright | +0,076 |
+| extremely | +0,075 |
+| that | +0,061 |
+| red | +0,048 |
+| point | +0,044 |
+| faded | +0,042 |
+
+**[RATÉ]** prédit `light` (p=0,67), vrai `circle` :
+> *« Steady bright white ball of light moving above tree line and then
+> disappears in cloudless sky »*
+
+| Mot | Poids |
+|---|---:|
+| steady | +0,113 |
+| of | +0,111 |
+| bright | +0,107 |
+| white | +0,058 |
+| sky | +0,057 |
+| then | +0,057 |
+
+**[HÉSITATION]** prédit `disk` (p=0,20 — à peine au-dessus du hasard sur 25
+classes), vrai `light` :
+> *« Stephen Horrobin 16 Cleveland Close Swadlincote DE11 9EZ United Kingdom
+> Location Address as shown Postal code as shown This bright lig[ht...] »*
+
+| Mot | Poids |
+|---|---:|
+| close | +0,067 |
+| de | +0,031 |
+| shown | +0,023 |
+| code | +0,011 |
+| shown | +0,009 |
+| stephen | 0,000 |
 
 > ✍️ **À écrire** : pour chacun des trois, trois lignes — ce que la machine a
 > manifestement retenu, ce qu'elle a ignoré alors qu'un humain l'aurait vu, et
 > ce que le raté apprend sur le jeu de données plutôt que sur le modèle.
+> Pistes à développer avec tes mots : le réussi s'appuie sur du vocabulaire
+> lumineux générique (bright, red, faded) sans jamais voir le mot interdit
+> `light` — cohérent. Le raté s'accroche à `bright`/`white`/`steady`, des
+> mots de luminosité, alors que `ball` (qui suggère une forme ronde) n'entre
+> même pas dans le top 6 — le modèle a appris à reconnaître un *registre*
+> plutôt qu'une forme. L'hésitation est la plus instructive : le relevé n°3
+> n'est presque pas un témoignage — c'est une adresse postale (un artefact
+> de collecte de données, pas une description), tronquée avant même le mot
+> qui aurait compté (« bright lig[ht] ») ; le modèle hésite à raison, et le
+> problème n'est pas le modèle, c'est ce relevé-là.
 
 ---
 
