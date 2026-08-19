@@ -295,19 +295,43 @@ bougent pas n'ont qu'une seule explication possible.
 
 ### Phase 5 — Le budget de calcul
 
-Score à réatteindre : celui de la phase 3, **55,05 %** en **139,7 s**.
+Score à réatteindre : celui de la phase 3, **55,05 %**, mesuré à **396,3 s**
+sur cette machine (4 fils PyTorch par défaut, 8 cœurs logiques disponibles —
+la machine n'utilisait la moitié de sa capacité).
 
-| Essai | Score | Temps | Facteur |
+**Premier essai (naïf, non gardé) : grossir le lot** (128 → 1024, seul, puis
+avec le taux d'apprentissage compensé ×8) a été tenté en premier. Résultat :
+quasiment aucun gain de temps (≤ 1,02×) et un score dégradé (jusqu'à −3,46
+points) — la piste la plus « évidente » ne payait pas sur cette machine.
+Gardé dans le rapport parce que c'est un résultat honnête, pas parce qu'il
+marche : *voir la note en fin de phase*.
+
+**Réglages retenus, un par un, sur le montage inchangé** :
+
+| Essai | Score | Temps | Facteur vs référence |
 |---|---:|---:|---:|
-| Référence (lot 128) | — | — | 1,00x |
-| Réglage 1 seul : lot 128 → 1024 | — | — | — |
-| Réglage 2 (cumulé) : + taux d'apprentissage ×8 | — | — | — |
+| Référence (4 fils, lot 128) | 55,05 % | 466,4 s | 1,00x |
+| Réglage 1 seul : 8 fils PyTorch (au lieu de 4) | 55,18 % | 401,8 s | 1,16x |
+| Réglage 2, cumulé : + lot 128→256, taux ×2 | **55,14 %** | **295,4 s** | **1,58x** |
 
 ![Même score, moins de temps](figures/phase5_temps.png)
 
-> *(tableau à recopier depuis la sortie du script — un seul réglage change à
-> la fois, chacun avec son gain et son coût propre, conformément à la
-> consigne.)*
+Le réglage qui paie n'est pas un réglage d'apprentissage : c'est de dire à
+PyTorch d'utiliser les 8 cœurs logiques de la machine au lieu de 4 (réglage
+1, seul : +0,13 point de score, 1,16× plus rapide — le score ne bouge pas
+vraiment, c'est bien le même calcul, juste plus parallèle). Le lot à 256
+(réglage 2, ajouté par-dessus) apporte le vrai gain de temps sans coûter de
+score cette fois, contrairement au lot à 1024 du premier essai — la mise à
+l'échelle du taux d'apprentissage doit rester modérée (×2, pas ×8) pour ne
+pas déstabiliser l'entraînement.
+
+**Facteur final : 1,58×, score conservé (55,14 % ≥ 55,05 %).**
+
+> ✍️ **À écrire** : pourquoi aller trop vite (lot 1024, premier essai) a
+> coûté plus cher que d'aller doucement — piste : au-delà d'une certaine
+> taille de lot, chaque pas corrige moins souvent et le modèle voit moins
+> de mises à jour par seconde de calcul économisée ; le gain de parallélisme
+> est mangé par la perte de fréquence de correction.
 
 ### Phase 6 — Le champ de vision du modèle
 
@@ -570,6 +594,142 @@ bon : geler tout le backbone ne laisse rien à la tête pour rattraper.
 
 ### Phase 15 — Le Conseil pose des questions, vous citez vos sources
 
+**Corpus interrogé : les 88 875 témoignages complets** (pas seulement ceux
+qui ont une forme — le fichier entier). **Budget de texte fixé à l'avance :
+700 caractères de contexte, 5 relevés au plus.** Deux méthodes de recherche,
+comparées à chaque question : la **naïve** (compter les mots de la question
+présents tel quel dans chaque témoignage) et **la nôtre** (similarité
+cosinus sur un index TF-IDF construit une fois sur tout le corpus).
+
+**Liste de questions, figée avant toute mesure** :
+
+1. Are sightings above cities and towns more often triangle shaped?
+2. What do witnesses who mention hearing noise or sound describe?
+3. What color of light do witnesses describe most often?
+4. Do witnesses often say the object looked like an airplane?
+5. What do witnesses say about an object that changed shape?
+6. Do witnesses describe objects moving in a zigzag pattern?
+
+**Reproductibilité** : les 6 questions, posées deux fois chacune, ramènent
+exactement les mêmes relevés les deux fois (vérifié par le code, `True` sur
+les 6).
+
+| # | Top-1 naïf | Top-1 TF-IDF (le nôtre) | Réponse générée (tronquée) | Correctement sourcée ? |
+|---|---|---|---|---|
+| 1 | relevé 44177 (4 mots communs) | relevé 69959 (sim. 0,348) | cite `[30503]` *"flying and hovering over Porterville..."* | Partielle — parle bien de survol de villes, pas de la forme |
+| 2 | relevé 49358 | relevé 30394 (sim. 0,325) | cite `[16506]` *"hearing a very strange sound"* | **Oui** |
+| 3 | relevé 12756 | relevé 31031 (sim. 0,337) | cite `[87926]` *"5 CREDITABLE WITNESSES"* | Non — cite un relevé réel mais hors-sujet |
+| 4 | relevé 78038 | relevé 70889 (sim. 0,471) | cite `[6459]` *"I don't know if the object looked like an airplane"* | **Oui** |
+| 5 | relevé 14504 | relevé 61649 (sim. 0,413) | cite `[16891]`…`[16894]` | **Non — numéros inventés**, absents des 5 relevés retenus |
+| 6 | relevé 83852 | relevé 39156 (sim. 0,556) | cite `[15065]` *"Fast moving lights in a zigzag pattern"* | **Oui, exact** |
+
+**Proportion de réponses correctement sourcées : 3/6 (50 %)**, jugée à la
+main sur ces 6 réponses (pas assez de questions pour automatiser un
+jugement fiable). Le cas 5 est le plus grave : le modèle **invente des
+numéros de relevés qui n'ont jamais été mis dans le contexte** — la
+recherche a bien fonctionné (5 relevés pertinents retrouvés), c'est la
+génération qui ment sur ses propres sources. Le cas 3 montre l'autre danger :
+un numéro cité qui existe réellement, mais dont le contenu ne soutient pas
+la réponse.
+
+**Cas « nous n'avons pas ce relevé »** : implémenté via un seuil sur la
+similarité TF-IDF (`0,05`) — aucune des 6 questions ne l'a déclenché ici (la
+plus faible similarité obtenue est 0,325), donc non illustré en pratique
+dans ce lot de questions.
+
+> ✍️ **À écrire** : ce que le cas 5 (numéros inventés) apprend sur la
+> confiance à accorder à un modèle non spécialisé pour citer ses sources —
+> piste : la garantie ne peut venir que du système autour du modèle
+> (vérifier que chaque `[n]` cité figure bien dans le contexte fourni), pas
+> du modèle lui-même.
+
 ### Phase 16 — Faire entrer le tout dans le vaisseau
 
+**Point de départ (régime « tête seule » de la phase 14, ré-entraîné)** :
+**312,6 Mo** sur disque, **69,4 ms** pour répondre à un seul relevé, **27,7
+relevés/s** en lot de 32, **25,62 %** de justesse.
+
+**Marge annoncée par écrit avant toute optimisation** (voir le commit qui
+porte cette phase) : jusqu'à **3 points de justesse perdus**, pas plus.
+
+**Réduction appliquée : quantification dynamique en int8.** GPT2 stocke ses
+projections en `Conv1D` (HuggingFace), pas en `nn.Linear` — la
+quantification dynamique de PyTorch ne sachant traiter que des `nn.Linear`,
+chaque `Conv1D` a d'abord été convertie en `Linear` mathématiquement
+identique (poids transposé), sans quoi seule la tête de classification
+(0,02 % des poids) aurait été quantifiée.
+
+| | Avant | Après | Facteur |
+|---|---:|---:|---:|
+| Taille sur disque | 312,6 Mo | 191,0 Mo | **1,64× plus petit** |
+| Latence, 1 relevé | 69,4 ms | 100,5 ms | **0,69×** (plus lent) |
+| Débit, lot de 32 | 27,7 relevés/s | 38,5 relevés/s | **1,39× plus rapide** |
+| Justesse | 25,62 % | 22,50 % | **−3,12 points** |
+
+**Deux résultats qui ne vont pas dans le sens attendu, gardés tels quels** :
+
+- **La latence d'une réponse unique empire (×0,69) alors que le débit en
+  lot s'améliore (×1,39).** C'est exactement l'avertissement de l'énoncé :
+  le temps d'une réponse et le nombre de réponses par seconde ne varient
+  pas ensemble. Ici, le surcoût de quantifier/déquantifier à la volée pèse
+  plus lourd que le calcul économisé pour un lot de 1, mais s'amortit sur
+  un lot de 32.
+- **L'écart de justesse (−3,12 points) dépasse la marge annoncée (3
+  points)**, de peu. La marge a été écrite avant la mesure et n'a pas été
+  réécrite après coup : le dépassement est donc rapporté tel quel, pas
+  maquillé.
+
+**Où l'on s'arrête, et pourquoi** : la troisième voie possible (distiller
+vers un modèle beaucoup plus petit) demande d'entraîner un nouvel élève sur
+les sorties du gros modèle — un budget de calcul d'un tout autre ordre que
+celui tenable ici en quelques minutes sur CPU.
+
+> ✍️ **À écrire** : la marge a été dépassée de 0,12 point — accepter ce
+> dépassement ou revenir en arrière ? Donner la décision et pourquoi.
+
 ### Phase 17 — Le faux témoignage
+
+**Une seule règle, vérifiée par le code** : aucun poids du modèle n'a bougé
+entre le premier essai et le dernier — `False` (attendu : `False`). Seuls
+les réglages de génération (température, top-p, pénalité de répétition)
+changent.
+
+**Amorce** (début d'un vrai témoignage, jamais réutilisé dans l'échantillon
+« vrai » du tri en aveugle) : *« 105 east bound towards co »*
+
+| Réglage | Paramètres | Sortie |
+|---|---|---|
+| Trop propre (glouton) | `temp=0.01, do_sample=False` | *« …co-ordinated border. »* puis **une chaîne de retours à la ligne vides** |
+| Trop libre | `temp=1.8` | *« …coiracial regions and with their very complex population base… »* — mot inventé (« coiracial »), dérive thématique |
+| **Retenu** | `temp=0.85, top_p=0.9, repetition_penalty=1.3` | *« …coalfield and north of St. Paul, Ont., with a train travelling between Battersea Road… »* |
+
+Le réglage retenu évite les deux pannes (pas de boucle, pas de mot inventé)
+mais dérive lui aussi hors-sujet sur cet exemple précis (un train, pas un
+objet volant) — recherché méthodiquement entre les deux extrêmes, pas
+parfait pour autant : la contrainte « aucun poids ne bouge » limite ce
+qu'un simple réglage de décodage peut garantir.
+
+**Lot mélangé pour le tri en aveugle** (5 faux + 5 vrais, jamais les mêmes
+témoignages que l'amorce) — la clé est en commentaire dans la sortie du
+script, pas dans ce tableau, pour que le tri reste aveugle :
+
+| # | Texte |
+|---|---|
+| 1 | *I filmed a craft for about 2 minutes moving in differing directions. Definietly not a helicopter or plane.* |
+| 2 | *A ILLUMINATING LIGHT / I have a different type of light than my white. My dark body is much more like mine and has been in constant contact with the sun…* |
+| 3 | *it was a flourescent green with red on the front and a long tail.* |
+| 4 | *Glowing light hoveri (D/C) in a controlled position.* |
+| 5 | *Small, reflecting disk passed silently West to east in a cloudless sky within 10 seconds* |
+| 6 | *Illuminated Orb type: [REDACTED] orchid / The source of the curse is not known…* |
+| 7 | *It looked like a flickring star but it had red, blue and at times green flickering lights with white strobe lights.* |
+| 8 | *105 east bound towar / The North Korean leader's speech on Monday is being met with a mixture of criticism and anger…* |
+| 9 | *Large Fireball appea / The Appe program, which was developed for the iPad and iPod touch…* |
+| 10 | *Saucer lights up farmhouse, tree, and puts on a light show for two unsuspected teenagers.* |
+
+> ✍️ **À écrire — le vrai tri, à faire toi-même, sans regarder la clé dans
+> `figures/` ou la sortie du script avant d'avoir fini.** Note un VRAI/FAUX
+> pour chacun des 10, puis compare à la clé et rends le résultat du tri ici
+> — y compris s'il est mauvais. Deux indices déjà visibles dans le tableau
+> pour t'aider à savoir ce que tu cherches : les faux 8 et 9 dérivent vers
+> un sujet totalement différent (politique, une appli iPad) après leurs
+> premiers mots — c'est la signature la plus reconnaissable de ce montage.
