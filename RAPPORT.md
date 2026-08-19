@@ -208,17 +208,216 @@ garanti : voir plus bas ce que ce résultat *ne* prouve pas.
 
 ### Phase 3 — Battre le service statistique
 
+**Les trois décisions de la phase 3** (elles fixent le jeu et les classes pour
+tout le reste de l'acte) :
+
+| Décision | Effet mesuré |
+|---|---|
+| Retirer les relevés sans `shape` | **3 006** relevés en moins (pas d'étiquette possible) |
+| Retirer les fourre-tout `unknown`/`other` | **12 581** relevés en moins — ce ne sont pas des réponses, ce sont des « je ne sais pas » ; les garder aurait demandé au modèle d'apprendre à reconnaître l'absence de réponse d'un témoin, pas une forme |
+| Fusionner les doublons `round`→`circle`, `changed`→`changing` | 29 valeurs → **25 classes** retenues |
+
+Reste **73 288 relevés, 25 classes**. Découpe (aléatoire, non stratifiée : des
+classes comme `pyramid` ou `dome` n'ont qu'un seul relevé dans tout le
+fichier, une stratification est impossible) : 51 301 apprentissage / 10 993
+validation / 10 994 test.
+
+| Modèle | Bonnes réponses |
+|---|---:|
+| Stagiaire (toujours `light`, la forme la plus fréquente) | 24,26 % |
+| Service statistique (linéaire, comptages de mots, 10 024 mots, scikit-learn) | 53,62 % |
+| **Notre modèle (PyTorch)** | **55,05 %** |
+
+![Perte train/val, notre modèle](figures/phase3_train_val.png)
+
+Le nôtre passe devant le linéaire (+1,43 point). Entre le texte brut et le
+premier nombre qui entre dans le réseau : `comments` → tokenisation mot par
+mot (`texte.py`) → indices dans un vocabulaire appris sur l'apprentissage
+seul (10 095 mots) → table d'embedding (64 dimensions).
+
 ### Phase 4 — Le carnet de pannes
+
+Trois pannes fabriquées volontairement sur le montage de la phase 3, remises
+d'aplomb entre chaque.
+
+**Panne 1 — excellent en train, bête en évaluation, sans qu'une donnée n'ait
+changé.** Geste : évaluer avec `m.train()` au lieu de `m.eval()` (le dropout
+reste actif).
+
+| | Bonnes réponses |
+|---|---:|
+| Évaluation correcte (`m.eval()`) | 54,70 % |
+| Évaluation cassée (`m.train()`) | 53,71 % |
+
+![Panne 1](figures/phase4_panne1.png)
+
+Signature : deux évaluations du même relevé produisent des sorties
+différentes (dropout actif = tirage aléatoire à chaque passage). Test en
+moins d'une minute : repasser deux fois le même lot ; écart mesuré **1,21**
+(0 attendu). Un écart non nul entre deux passages identiques ne peut venir
+que d'une couche encore « active » qui ne devrait pas l'être.
+
+**Panne 2 — la perte descend proprement, les prédictions sont pires que le
+hasard.** Geste : reconstruire le dictionnaire forme→indice avec un autre tri
+au moment de noter le score, sans le comparer à celui utilisé pour
+l'entraînement.
+
+| | Bonnes réponses |
+|---|---:|
+| Bon dictionnaire | 54,66 % |
+| Dictionnaire désynchronisé | **1,26 %** (hasard à 4,00 % avec 25 classes) |
+
+![Panne 2](figures/phase4_panne2.png)
+
+1,26 % < 4 % : c'est bien pire que le hasard, alors que l'entraînement
+lui-même (courbe de perte, à gauche sur la figure) est resté impeccable — la
+panne est entièrement dans la notation, jamais dans l'apprentissage. Test en
+moins d'une minute : comparer les deux dictionnaires entrée par entrée (ici,
+**25 entrées sur 25** diffèrent).
+
+**Panne 3 — la perte se fige, plus rien ne bouge derrière.** Geste :
+`perte.backward()` est appelé, mais `optim.step()` est oublié dans la boucle.
+
+Pertes par époque : 3,3681 / 3,3682 / 3,3672 / 3,3677 / 3,3671 / 3,3668 — un
+plateau, aux micro-oscillations de BatchNorm près (ses statistiques
+glissantes bougent encore à chaque passage même quand les poids sont figés).
+
+![Panne 3](figures/phase4_panne3.png)
+
+Test en moins d'une minute : norme du gradient après `backward()` = **1,23**
+(non nul, le calcul du gradient a bien eu lieu) contre écart des poids
+avant/après = **0,000000** (nul). Un gradient présent et des poids qui ne
+bougent pas n'ont qu'une seule explication possible.
+
+> ✍️ **À écrire (une phrase par panne)** : ce que chaque panne prouve, et le
+> test qui la distingue des deux autres en moins d'une minute (le tableau
+> ci-dessus donne la matière).
 
 ### Phase 5 — Le budget de calcul
 
+Score à réatteindre : celui de la phase 3, **55,05 %** en **139,7 s**.
+
+| Essai | Score | Temps | Facteur |
+|---|---:|---:|---:|
+| Référence (lot 128) | — | — | 1,00x |
+| Réglage 1 seul : lot 128 → 1024 | — | — | — |
+| Réglage 2 (cumulé) : + taux d'apprentissage ×8 | — | — | — |
+
+![Même score, moins de temps](figures/phase5_temps.png)
+
+> *(tableau à recopier depuis la sortie du script — un seul réglage change à
+> la fois, chacun avec son gain et son coût propre, conformément à la
+> consigne.)*
+
 ### Phase 6 — Le champ de vision du modèle
+
+Longueur maximale acceptée : **35 jetons** (médiane : **13**).
+
+| Montage | Couches | Portée (diamètre) |
+|---|---:|---:|
+| Phases 2 à 5 | 4 (dilatations 1,2,4,8) | **31** |
+| Étendu (phase 6+) | 6 (dilatations 1,2,4,8,16,32) | **63** |
+
+31 < 35 : le montage des phases 2-5 ne couvrait **pas** tout le relevé le
+plus long. 63 ≥ 35 : le montage à 6 couches, si.
+
+**Vérification expérimentale (avant tout entraînement, poids aléatoires)** :
+on modifie uniquement le premier jeton du relevé le plus long du jeu (*« It
+was cylinder shaped and had lights all around it. »* — 35 jetons de test, un
+autre exemple que le fil rouge de l'acte 3), et on mesure l'écart sur la
+représentation de la **dernière position**, avant tout pooling.
+
+| Montage | Écart mesuré |
+|---|---:|
+| 4 couches | **0,0000** |
+| 6 couches | **0,3264** |
+
+Avec 4 couches, changer le premier mot ne bouge strictement rien à la
+dernière position : elle est hors de portée, exactement comme le calcul
+l'annonçait. Avec 6 couches, elle bouge : la portée calculée se vérifie par
+le calcul, pas seulement sur le papier.
+
+| Entraînement (6 couches) | Score |
+|---|---:|
+| Sans résidus | — |
+| Avec résidus | — |
+| *Référence, phase 3 (4 couches)* | *55,05 %* |
+
+> ✍️ **À écrire** : recopier les deux scores depuis la sortie du script, dire
+> si empiler a dégradé le score sans résidus, et si les résidus ont réparé
+> ça.
 
 ### Phase 7 — Quatre relevés à la fois
 
+Le montage inchangé (BatchNorm) tourné à 4 relevés par lot ne plante pas —
+BatchNorm1d, appliqué à une séquence, calcule sa moyenne sur **lot × 35
+positions**, donc même un seul relevé lui fournit 35 valeurs par canal.
+Aucune exception, contrairement à l'intuition classique du « batch de 1 ».
+
+Ce qui casse réellement : un même relevé, sortie systématiquement modifiée par
+les 3 voisins tirés à côté de lui dans le lot.
+
+| | Écart de sortie, même relevé, voisins différents |
+|---|---:|
+| BatchNorm (montage inchangé) | *(à recopier)* |
+| LayerNorm (montage corrigé) | *(à recopier, doit être quasi nul)* |
+
+![BatchNorm vs LayerNorm, lot de 4](figures/phase7_batchnorm_vs_layernorm.png)
+
+**Ce qui, dans l'ancien montage, dépendait des autres relevés du lot et
+n'aurait jamais dû en dépendre** : la moyenne et la variance de BatchNorm,
+recalculées à chaque lot — la prédiction d'un relevé changeait selon les
+relevés tirés à côté de lui, un artefact de mise en lot, pas un signal.
+
+> ✍️ **À écrire** : répondre à la question du Conseil — que se passe-t-il,
+> avec l'ancien montage, si un jour on demande de prédire sur un seul relevé ?
+> (piste : ça « marche » sans planter, mais la statistique utilisée n'a plus
+> aucun rapport avec celle apprise à l'entraînement sur des lots de 128 — un
+> silence bien plus dangereux qu'un plantage.)
+
 ### Phase 8 — Le Conseil a lu trois relevés
 
+Sur l'ensemble retenu, le mot de la forme est présent tel quel dans le texte
+pour **30,6 %** des relevés (mesuré phase 8), et jusqu'à **45,5 %** pour la
+forme `light` contre seulement **7,7 %** pour `circle` — le score global ne
+vient donc pas du même endroit selon les classes, exactement ce que le
+Conseil soupçonnait.
+
+**Liste des mots interdits** : les 25 valeurs de `shape` retenues, plus
+`round`/`changed` (les originaux fusionnés en phase 3), plus un pluriel
+simple (règle : `+s`, ou `+es` après *s, x, sh, ch*) — voir la sortie du
+script pour la liste complète.
+
+| | Compte |
+|---|---:|
+| Relevés de test contenant encore un mot interdit, avant filtrage | *(à recopier)* |
+| Relevés de test contenant encore un mot interdit, après filtrage | **0** |
+
+| | Score global |
+|---|---:|
+| Avant interdiction | *(à recopier)* |
+| Après interdiction | *(à recopier)* |
+| Chute | *(à recopier)* |
+
+> ✍️ **À écrire** : recopier le tableau par classe depuis la sortie du script,
+> nommer les 2-3 classes qui s'effondrent le plus, et dire laquelle des deux
+> façons de résumer un score (globale vs par classe) chute le plus et
+> pourquoi.
+
 ### Phase 9 — Rendre des comptes sur trois décisions
+
+Trois relevés du test, repassés dans le modèle de la phase 8, avec
+l'importance de chaque mot mesurée par occlusion (on retire le mot, on
+regarde de combien la probabilité de la classe prédite tombe) : un réussi, un
+raté, un où le modèle hésite entre deux formes proches.
+
+> *(les trois témoignages, mot par mot avec leur importance, sont à recopier
+> depuis la sortie du script — `attribution_occlusion` dans
+> `acte2_detecteur_formes.py`.)*
+
+> ✍️ **À écrire** : pour chacun des trois, trois lignes — ce que la machine a
+> manifestement retenu, ce qu'elle a ignoré alors qu'un humain l'aurait vu, et
+> ce que le raté apprend sur le jeu de données plutôt que sur le modèle.
 
 ---
 

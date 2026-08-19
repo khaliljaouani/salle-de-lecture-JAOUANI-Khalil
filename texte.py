@@ -13,17 +13,25 @@ MOT = re.compile(r"[a-z']+")
 PAD, UNK = "<pad>", "<unk>"
 
 
-def tokenise(texte):
-    return MOT.findall(str(texte).lower())
+def tokenise(texte, interdits=None):
+    mots = MOT.findall(str(texte).lower())
+    if interdits:
+        mots = [m for m in mots if m not in interdits]
+    return mots
 
 
 class Vocabulaire:
-    """Construit sur les seuls textes d'apprentissage qu'on lui donne."""
+    """Construit sur les seuls textes d'apprentissage qu'on lui donne.
 
-    def __init__(self, textes, taille_max=20000, freq_min=2):
+    `interdits` (phase 8, acte 2) : un ensemble de mots retires AVANT tout --
+    ni le vocabulaire ni l'encodage ne les voient jamais.
+    """
+
+    def __init__(self, textes, taille_max=20000, freq_min=2, interdits=None):
+        self.interdits = interdits
         compte = {}
         for t in textes:
-            for mot in tokenise(t):
+            for mot in tokenise(t, interdits):
                 compte[mot] = compte.get(mot, 0) + 1
         mots = [m for m, c in sorted(compte.items(), key=lambda kv: -kv[1])
                 if c >= freq_min][:taille_max - 2]
@@ -36,12 +44,13 @@ class Vocabulaire:
         return len(self.mot_vers_id)
 
     def encode(self, texte, longueur):
-        ids = [self.mot_vers_id.get(m, 1) for m in tokenise(texte)][:longueur]
+        ids = [self.mot_vers_id.get(m, 1)
+               for m in tokenise(texte, self.interdits)][:longueur]
         ids += [0] * (longueur - len(ids))
         return ids
 
     def mots(self, texte):
-        return tokenise(texte)
+        return tokenise(texte, self.interdits)
 
 
 def encoder_lot(vocab, textes, longueur):

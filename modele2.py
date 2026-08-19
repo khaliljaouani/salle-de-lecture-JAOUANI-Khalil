@@ -31,25 +31,27 @@ def bloc_norm(canaux, type_norm):
 
 
 class BlocConvDilate(nn.Module):
-    def __init__(self, canaux, dilation, type_norm, residu):
+    def __init__(self, canaux, dilation, type_norm, residu, dropout=0.0):
         super().__init__()
         self.conv = nn.Conv1d(canaux, canaux, kernel_size=3, padding=dilation,
                                dilation=dilation)
         self.norm = bloc_norm(canaux, type_norm)
         self.residu = residu
+        self.dropout = nn.Dropout(dropout)
 
     def forward(self, x):
-        y = torch.relu(self.norm(self.conv(x)))
+        y = self.dropout(torch.relu(self.norm(self.conv(x))))
         return x + y if self.residu else y
 
 
 class DetecteurFormes(nn.Module):
     def __init__(self, taille_vocab, n_classes, dim=64, dilations=(1, 2, 4, 8, 16, 32),
-                 type_norm="batch", residu=False):
+                 type_norm="batch", residu=False, dropout=0.0, dropout_emb=0.0):
         super().__init__()
         self.embedding = nn.Embedding(taille_vocab, dim, padding_idx=0)
+        self.dropout_emb = nn.Dropout(dropout_emb)
         self.couches = nn.ModuleList(
-            [BlocConvDilate(dim, d, type_norm, residu) for d in dilations])
+            [BlocConvDilate(dim, d, type_norm, residu, dropout) for d in dilations])
         self.classifieur = nn.Linear(dim, n_classes)
         self.dilations = list(dilations)
 
@@ -65,7 +67,7 @@ class DetecteurFormes(nn.Module):
 
     def forward(self, x, renvoyer_plongement=False):
         masque = (x != 0).unsqueeze(1).float()            # [B, 1, T]
-        h = self.embedding(x).transpose(1, 2)              # [B, dim, T]
+        h = self.dropout_emb(self.embedding(x)).transpose(1, 2)  # [B, dim, T]
         for couche in self.couches:
             h = couche(h)
         h_masque = h * masque
