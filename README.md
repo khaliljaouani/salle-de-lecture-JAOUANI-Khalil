@@ -41,3 +41,4 @@ python -c "import donnees, acte2_detecteur_formes as a2; df=donnees.charger(); r
 - `figures/` — graphiques produits par le code, référencés dans le rapport
 - `checkpoints/` — poids sauvegardés par l'acte 4 (hors dépôt, régénérés par le code)
 - `RAPPORT.md` — ce que lit le Conseil : une section par phase
+# salle-de-lecture-JAOUANI-Khalil
