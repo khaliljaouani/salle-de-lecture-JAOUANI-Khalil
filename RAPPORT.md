@@ -162,7 +162,46 @@ vraie dans sa colonne `shape`, ce qui permet de vérifier chaque réponse.
 
 ## Acte 2 — Le détecteur de formes
 
+**Le jeu et les classes, fixés une fois pour toutes pour tout l'acte** (détail
+et justification en phase 3) : les 3 006 relevés sans forme sont retirés, les
+deux fourre-tout `unknown`/`other` sont retirés, `round`→`circle` et
+`changed`→`changing` sont fusionnés. Il reste **73 288 relevés, 25 classes**.
+
+**L'architecture, utilisée sans changer sa forme du début à la fin de
+l'acte** : un embedding, puis un empilement de convolutions 1D **dilatées**
+(dilatation 1, 2, 4, 8, 16, 32 — chaque couche double la portée de la
+précédente), une normalisation et une non-linéarité par couche, un pooling
+moyen qui ignore le remplissage (`<pad>`), un classifieur linéaire. Le
+paramètre `type_norm` (`batch`/`layer`) et le paramètre `residu`
+(`True`/`False`) sont ceux que les phases 6 et 7 vont faire bouger — voir
+`modele2.py`.
+
 ### Phase 2 — Le test d'acceptation du Bureau
+
+**Le montage a passé le test du premier coup** : avec 4 couches dilatées
+(1, 2, 4, 8), normalisation par position (`layer`) et résidus activés,
+**434 itérations** ont suffi pour apprendre les 8 relevés par cœur (perte
+`< 0,0002`, 8/8 prédictions justes). Aucun changement n'a été nécessaire —
+ce qui n'était pas garanti : voir plus bas ce que ce résultat *ne* prouve
+pas.
+
+![Courbe de perte, mémorisation de 8 relevés](figures/phase2_courbe_perte.png)
+
+| # | Forme prédite | Forme vraie | |
+|---|---|---|---|
+| 1 | light | light | OK |
+| 2 | flash | flash | OK |
+| 3 | circle | circle | OK |
+| 4 | light | light | OK |
+| 5 | light | light | OK |
+| 6 | light | light | OK |
+| 7 | light | light | OK |
+| 8 | disk | disk | OK |
+
+> ✍️ **À écrire** : ce que ce test prouve (le montage *peut* porter
+> l'information nécessaire pour distinguer ces 8 réponses) et ce qu'il ne
+> prouve absolument pas (qu'il généralisera à un relevé jamais vu — ici le
+> vocabulaire vient des 8 textes eux-mêmes, rien à généraliser).
 
 ### Phase 3 — Battre le service statistique
 
