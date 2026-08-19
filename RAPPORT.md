@@ -167,23 +167,26 @@ et justification en phase 3) : les 3 006 relevés sans forme sont retirés, les
 deux fourre-tout `unknown`/`other` sont retirés, `round`→`circle` et
 `changed`→`changing` sont fusionnés. Il reste **73 288 relevés, 25 classes**.
 
-**L'architecture, utilisée sans changer sa forme du début à la fin de
-l'acte** : un embedding, puis un empilement de convolutions 1D **dilatées**
-(dilatation 1, 2, 4, 8, 16, 32 — chaque couche double la portée de la
-précédente), une normalisation et une non-linéarité par couche, un pooling
-moyen qui ignore le remplissage (`<pad>`), un classifieur linéaire. Le
-paramètre `type_norm` (`batch`/`layer`) et le paramètre `residu`
-(`True`/`False`) sont ceux que les phases 6 et 7 vont faire bouger — voir
-`modele2.py`.
+**L'architecture** : un embedding, puis un empilement de convolutions 1D
+**dilatées** (chaque couche double la portée de la précédente), une
+normalisation et une non-linéarité par couche, un pooling moyen qui ignore
+le remplissage (`<pad>`), un classifieur linéaire. Deux paramètres évoluent
+au fil de l'acte et sont documentés à chaque phase qui les touche :
+`type_norm` (`batch`/`layer`, la phase 7 en a besoin) et `residu`
+(`True`/`False`, la phase 6 en a besoin) — voir `modele2.py`.
+
+**Montage retenu pour les phases 2 à 5** : 4 couches dilatées (1, 2, 4, 8),
+normalisation `batch`, sans résidus. Portée effective d'une sortie : 31
+jetons (calcul en phase 6) — elle ne couvre pas encore les commentaires les
+plus longs (35 jetons au maximum) ; c'est volontaire, la phase 6 est
+justement chargée de le vérifier et d'y remédier.
 
 ### Phase 2 — Le test d'acceptation du Bureau
 
-**Le montage a passé le test du premier coup** : avec 4 couches dilatées
-(1, 2, 4, 8), normalisation par position (`layer`) et résidus activés,
-**434 itérations** ont suffi pour apprendre les 8 relevés par cœur (perte
-`< 0,0002`, 8/8 prédictions justes). Aucun changement n'a été nécessaire —
-ce qui n'était pas garanti : voir plus bas ce que ce résultat *ne* prouve
-pas.
+**Le montage a passé le test du premier coup** : **662 itérations** ont
+suffi pour apprendre les 8 relevés par cœur (perte `< 0,0002`, 8/8
+prédictions justes). Aucun changement n'a été nécessaire — ce qui n'était pas
+garanti : voir plus bas ce que ce résultat *ne* prouve pas.
 
 ![Courbe de perte, mémorisation de 8 relevés](figures/phase2_courbe_perte.png)
 
@@ -221,13 +224,100 @@ pas.
 
 ## Acte 3 — Le Bureau apprend à relire
 
+**Le relevé fil rouge, utilisé sur les quatre phases** : *« It was cylinder
+shaped and had lights all around it. »* (forme réelle : `cylinder`) — choisi
+parce qu'il contient un pronom repris deux fois (`it` en position 0 et en
+position 9), exactement la condition posée par la phase 10. Code dans
+`modele3.py` (le mécanisme) et `acte3_attention.py` (les quatre phases).
+
 ### Phase 10 — Chaque mot interroge les autres
+
+Mécanisme codé à la main (`AttentionUneTete` dans `modele3.py`) : trois
+couches linéaires (question/étiquette/contenu), `scores = questions @
+étiquettes.T / √dim`, `softmax`, `sortie = poids @ contenus`. Rien d'autre —
+pas de bloc « attention » tout prêt.
+
+| Vérification demandée | Résultat |
+|---|---|
+| Chaque ligne de la matrice somme à 1 | **10/10 lignes à 1,0000** |
+| Forme de la sortie = forme de l'entrée | `(1, 10, 32)` des deux côtés |
+| Case où s'appuie le second `it` (position 9) | position **2** (`cylinder`), poids 0,155 |
+
+![Matrice d'attention, une tête non entraînée](figures/phase10_attention.png)
+
+Le modèle n'est pas entraîné (poids aléatoires) : la valeur 0,155 n'a aucune
+signification en soi — sur 10 mots, une attention uniforme vaudrait 0,10, on
+n'en est pas loin. Ce que la phase valide, c'est que la case existe et se
+désigne, pas ce qu'elle vaut.
 
 ### Phase 11 — Le Conseil mélange vos mots
 
+| | Écart phrase correcte / mélangée |
+|---|---:|
+| Avant encodage de position | **0,00000012** (nul aux erreurs flottantes près) |
+| Après encodage de position (sinusoïdal) | **0,2036** |
+
+Le premier chiffre confirme le Conseil : sans information de position, le
+mécanisme traite la phrase comme un sac de mots — mélanger l'ordre ne change
+strictement rien à la sortie. Le second chiffre montre que l'ajout d'un
+vecteur de position **avant** le calcul d'attention (le calcul lui-même reste
+identique à la phase 10) suffit à rendre la sortie sensible à l'ordre.
+
+![Matrices avant/après encodage de position](figures/phase11_avant_apres.png)
+
+> ✍️ **À écrire (trois phrases)** : où l'information manquante a été injectée
+> et pourquoi là plutôt qu'ailleurs. Piste : dans le vecteur d'entrée de
+> chaque mot (`embedding + position`), jamais dans le calcul d'attention
+> lui-même, qui reste aveugle à l'ordre par construction — c'est le vecteur
+> qui change de sens selon sa position, pas la règle qui le lit.
+
 ### Phase 12 — Le Conseil demande la facture
 
+| Longueur | Temps moyen (300 passages) | Taille de la matrice de poids |
+|---:|---:|---:|
+| 32 | 0,242 ms | 1 024 cases |
+| 64 | 0,323 ms | 4 096 cases |
+| 128 | 0,375 ms | 16 384 cases |
+| 256 | 0,523 ms | 65 536 cases |
+| 512 | 1,005 ms | 262 144 cases |
+
+![Temps d'un passage avant selon la longueur](figures/phase12_facture.png)
+
+Facteur de temps à chaque doublement : **×1,33, ×1,16, ×1,39, ×1,92** — pas
+×4, alors que le nombre de cases, lui, est exactement ×4 à chaque fois. Ce
+n'est pas une contradiction avec le O(longueur²) du calcul : à ces échelles,
+le temps fixe d'un appel (allocation des tenseurs, lancement des noyaux
+PyTorch) domine encore largement le coût réel du produit matriciel, qui ne
+grossit qu'en arrière-plan. Le facteur se rapproche de ×4 à mesure que la
+longueur grossit (0,258→0,970 ms de x256 à x512, facteur 1,92, le plus proche
+des quatre) : c'est le signe que le régime O(longueur²) commence tout juste à
+dominer le bruit de mesure à 512 jetons.
+
+**À quelle longueur la machine devient-elle inutilisable ?** En extrapolant le
+régime O(longueur²) au-delà de 512 (facteur ×4 par doublement une fois le
+bruit de mesure dépassé) : ≈4 ms à 1 024 jetons, ≈16 ms à 2 048, ≈250 ms à
+8 192, et la seconde est franchie aux alentours de **16 000 jetons** — bien
+au-delà de la longueur d'un témoignage (35 jetons ici), mais le genre de mur
+qu'on rencontre vite sur un document long.
+
 ### Phase 13 — Deux regards sur le même relevé
+
+| | Désaccord (écart moyen absolu, case à case) |
+|---|---:|
+| Deux têtes réelles (initialisations différentes) | **0,0332** |
+| Cas de contrôle (deux têtes strictement identiques au départ) | **0,000000** |
+
+![Deux têtes, deux matrices](figures/phase13_deux_tetes.png)
+
+Le désaccord réel est des millions de fois plus grand que celui du contrôle
+(qui, par construction, doit être nul). Sans ce point de comparaison, 0,0332
+ne voudrait rien dire — c'est seulement en le mettant à côté d'un cas où les
+deux têtes sont forcées à être identiques qu'on peut affirmer qu'elles
+regardent vraiment autre chose.
+
+> ✍️ **À écrire** : ce qu'on pourrait conclure de plus si ces deux têtes
+> étaient entraînées (au lieu de juste différer par leur initialisation
+> aléatoire).
 
 ---
 
