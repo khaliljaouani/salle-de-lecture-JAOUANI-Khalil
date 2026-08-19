@@ -1,6 +1,8 @@
 # La transmission ne se commite pas : elle se telecharge.
 *.csv
 data/
+# (figures/*.png reste commite : ce n'est pas la transmission, ce sont des
+# graphiques derives, petits, utiles au rapport)
 
 # Poids de modeles et caches
 *.pt
